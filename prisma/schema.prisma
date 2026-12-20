@@ -1,0 +1,502 @@
+// Schema Prisma - Website Coaching Online Angel
+// Uang = Int rupiah, waktu disimpan UTC (tampil WIB)
+// Kolom ...PublicId = file privat Cloudinary, link dibuat saat dibuka. Kolom ...Url = file publik
+
+generator client {
+  provider = "prisma-client"
+  output   = "../src/generated/prisma"
+}
+
+// URL database tidak ditulis di sini: migrate pakai DIRECT_URL (prisma7.config.ts), aplikasi pakai DATABASE_URL
+datasource db {
+  provider = "postgresql"
+}
+
+// =====================================================
+// ENUMS
+// =====================================================
+
+enum UserRole {
+  CUSTOMER
+  ADMIN
+}
+
+enum TokenType {
+  EMAIL_VERIFICATION
+  PASSWORD_RESET
+}
+
+enum PackageCode {
+  TEMPLATE
+  PERSONALIZED
+  ONLINE_1ON1
+  OFFLINE_1ON1
+}
+
+enum OrderStatus {
+  PENDING
+  PAID
+  ACTIVE
+  EXPIRED
+  CANCELLED
+}
+
+enum OfflineLocation {
+  CLIENT_PLACE
+  PROVIDED_PLACE
+}
+
+enum PaymentType {
+  PURCHASE
+  UPGRADE_DIFFERENCE
+}
+
+enum PaymentMethod {
+  QRIS
+  VIRTUAL_ACCOUNT
+}
+
+enum PaymentStatus {
+  PENDING
+  PAID
+  EXPIRED
+  FAILED
+  CANCELLED
+  REFUNDED
+}
+
+enum UpgradeStatus {
+  UNPAID
+  PAID
+  APPLIED
+  CANCELLED
+}
+
+enum SessionType {
+  COACHING
+  TECHNICAL_MEETING
+}
+
+enum SessionStatus {
+  HELD // ditahan 15 menit selama checkout
+  SCHEDULED
+  DONE
+  FORFEITED
+}
+
+enum TemplateType {
+  NGANGGUR
+  KULIAHAN
+  KANTORAN
+  GYM_RAT
+}
+
+enum ProgramStatus {
+  NEED_CONTACT
+  DISCUSSING
+  DELIVERED
+}
+
+enum QuizType {
+  PACKAGE_RECOMMENDATION
+  TEMPLATE_SELECTION
+}
+
+// =====================================================
+// 1. USERS & AUTH
+// =====================================================
+
+model User {
+  id              String    @id @default(uuid()) @db.Uuid
+  name            String    @db.VarChar(100)
+  email           String    @unique @db.VarChar(255)
+  password        String?   @db.VarChar(255) // hash bcrypt; null = akun Google-only
+  googleId        String?   @unique @map("google_id") @db.VarChar(255)
+  role            UserRole  @default(CUSTOMER)
+  phone           String?   @db.VarChar(20) // nomor WhatsApp; kosong saat daftar via Google, wajib sebelum checkout
+  avatarUrl       String?   @map("avatar_url") @db.VarChar(500)
+  emailVerifiedAt DateTime? @map("email_verified_at") @db.Timestamptz(6)
+  tokenVersion    Int       @default(0) @map("token_version")
+  createdAt       DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt       DateTime  @updatedAt @map("updated_at") @db.Timestamptz(6)
+  deletedAt       DateTime? @map("deleted_at") @db.Timestamptz(6)
+
+  verificationTokens VerificationToken[]
+  orders             Order[]
+  upgradeInvoices    UpgradeInvoice[]    @relation("UpgradeInvoiceCreatedBy")
+  blockedDates       BlockedDate[]       @relation("BlockedDateCreatedBy")
+  mouVersions        MouVersion[]        @relation("MouUploadedBy")
+  screenings         Screening[]
+  checkins           Checkin[]
+
+  @@map("users")
+}
+
+model VerificationToken {
+  id        String    @id @default(uuid()) @db.Uuid
+  userId    String    @map("user_id") @db.Uuid
+  type      TokenType
+  tokenHash String    @unique @map("token_hash") @db.VarChar(255)
+  expiresAt DateTime  @map("expires_at") @db.Timestamptz(6)
+  usedAt    DateTime? @map("used_at") @db.Timestamptz(6)
+  createdAt DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@map("verification_tokens")
+}
+
+// =====================================================
+// 2. PAKET
+// =====================================================
+
+model Package {
+  id               String      @id @default(uuid()) @db.Uuid
+  code             PackageCode @unique
+  name             String      @db.VarChar(100)
+  description      String?
+  price            Int
+  strikePrice      Int?        @map("strike_price") // harga coret, harus > price (dicek di service)
+  showStrikePrice  Boolean     @default(false) @map("show_strike_price")
+  color            String?     @db.VarChar(20)
+  upgradeToId      String?     @map("upgrade_to_id") @db.Uuid
+  upgradeOfferText String?     @map("upgrade_offer_text")
+  sortOrder        Int         @default(0) @map("sort_order")
+  isActive         Boolean     @default(true) @map("is_active")
+  createdAt        DateTime    @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt        DateTime    @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  upgradeTo       Package?         @relation("PackageUpgrade", fields: [upgradeToId], references: [id])
+  upgradeFrom     Package[]        @relation("PackageUpgrade")
+  orders          Order[]
+  upgradeInvoices UpgradeInvoice[]
+  quizOptions     QuizOption[]
+
+  @@map("packages")
+}
+
+// =====================================================
+// 3. ORDERS & PAYMENTS
+// =====================================================
+
+model Order {
+  id                  String           @id @default(uuid()) @db.Uuid
+  code                String           @unique @db.VarChar(30) // mis. ANG-261220-7Q3K, kode yang dilihat klien
+  userId              String           @map("user_id") @db.Uuid
+  packageId           String           @map("package_id") @db.Uuid
+  status              OrderStatus      @default(PENDING)
+  pricePaid           Int              @map("price_paid") // total yang sudah dibayar (termasuk paket lama kalau hasil upgrade), dasar hitung selisih
+  location            OfflineLocation? // khusus paket 4
+  rescheduleUsed      Int              @default(0) @map("reschedule_used")
+  upgradedFromOrderId String?          @unique @map("upgraded_from_order_id") @db.Uuid
+  startsAt            DateTime?        @map("starts_at") @db.Date
+  endsAt              DateTime?        @map("ends_at") @db.Date
+  paidAt              DateTime?        @map("paid_at") @db.Timestamptz(6)
+  cancelledAt         DateTime?        @map("cancelled_at") @db.Timestamptz(6)
+  createdAt           DateTime         @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt           DateTime         @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  user                User             @relation(fields: [userId], references: [id])
+  package             Package          @relation(fields: [packageId], references: [id])
+  upgradedFrom        Order?           @relation("OrderUpgrade", fields: [upgradedFromOrderId], references: [id])
+  upgradedTo          Order?           @relation("OrderUpgrade")
+  upgradeInvoicesFrom UpgradeInvoice[] @relation("UpgradeFromOrder")
+  upgradeInvoiceAsNew UpgradeInvoice?  @relation("UpgradeNewOrder")
+  payments            Payment[]
+  sessions            Session[]
+  mouSignature        MouSignature?
+  screening           Screening?
+  orderTemplate       OrderTemplate?
+  program             Program?
+  checkins            Checkin[]
+
+  @@index([userId, createdAt])
+  @@index([status, endsAt])
+  @@map("orders")
+}
+
+model UpgradeInvoice {
+  id               String        @id @default(uuid()) @db.Uuid
+  fromOrderId      String        @map("from_order_id") @db.Uuid
+  toPackageId      String        @map("to_package_id") @db.Uuid
+  calculatedAmount Int           @map("calculated_amount") // harga paket baru - pricePaid order lama
+  finalAmount      Int           @map("final_amount") // bisa dikoreksi admin
+  status           UpgradeStatus @default(UNPAID)
+  newOrderId       String?       @unique @map("new_order_id") @db.Uuid
+  createdById      String        @map("created_by_id") @db.Uuid
+  createdAt        DateTime      @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt        DateTime      @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  fromOrder Order     @relation("UpgradeFromOrder", fields: [fromOrderId], references: [id])
+  toPackage Package   @relation(fields: [toPackageId], references: [id])
+  newOrder  Order?    @relation("UpgradeNewOrder", fields: [newOrderId], references: [id])
+  createdBy User      @relation("UpgradeInvoiceCreatedBy", fields: [createdById], references: [id])
+  payments  Payment[]
+
+  @@index([fromOrderId])
+  @@map("upgrade_invoices")
+}
+
+model Payment {
+  id               String         @id @default(uuid()) @db.Uuid
+  orderId          String         @map("order_id") @db.Uuid
+  upgradeInvoiceId String?        @map("upgrade_invoice_id") @db.Uuid
+  type             PaymentType    @default(PURCHASE)
+  method           PaymentMethod?
+  midtransOrderId  String         @unique @map("midtrans_order_id") @db.VarChar(50) // order_id Midtrans, harus baru tiap percobaan bayar
+  providerRef      String?        @unique @map("provider_ref") @db.VarChar(100) // transaction_id Midtrans
+  amount           Int
+  status           PaymentStatus  @default(PENDING)
+  rawNotification  Json?          @map("raw_notification") // payload webhook Midtrans
+  paidAt           DateTime?      @map("paid_at") @db.Timestamptz(6)
+  expiresAt        DateTime       @map("expires_at") @db.Timestamptz(6)
+  createdAt        DateTime       @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt        DateTime       @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  order          Order           @relation(fields: [orderId], references: [id])
+  upgradeInvoice UpgradeInvoice? @relation(fields: [upgradeInvoiceId], references: [id])
+
+  @@index([orderId])
+  @@map("payments")
+}
+
+// =====================================================
+// 4. JADWAL (PAKET 3)
+// =====================================================
+
+model Session {
+  id              String        @id @default(uuid()) @db.Uuid
+  orderId         String        @map("order_id") @db.Uuid
+  type            SessionType   @default(COACHING)
+  startsAt        DateTime      @unique @map("starts_at") @db.Timestamptz(6) // 1 slot 1 klien, termasuk yang masih HELD
+  status          SessionStatus @default(SCHEDULED)
+  heldUntil       DateTime?     @map("held_until") @db.Timestamptz(6) // hanya saat HELD; kalau lewat, baris dihapus biar slotnya lepas
+  zoomLink        String?       @map("zoom_link") @db.VarChar(500)
+  rescheduledFrom DateTime?     @map("rescheduled_from") @db.Timestamptz(6) // jadwal lama; startsAt diganti langsung, status tetap SCHEDULED
+  createdAt       DateTime      @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt       DateTime      @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  order Order @relation(fields: [orderId], references: [id])
+
+  @@index([orderId])
+  @@index([status, heldUntil])
+  @@map("sessions")
+}
+
+model BlockedDate {
+  id          String   @id @default(uuid()) @db.Uuid
+  date        DateTime @unique @db.Date
+  reason      String?  @db.VarChar(255)
+  createdById String?  @map("created_by_id") @db.Uuid
+  createdAt   DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  createdBy User? @relation("BlockedDateCreatedBy", fields: [createdById], references: [id])
+
+  @@map("blocked_dates")
+}
+
+// =====================================================
+// 5. MOU & SCREENING
+// =====================================================
+
+model MouVersion {
+  id           String   @id @default(uuid()) @db.Uuid
+  version      String   @unique @db.VarChar(20)
+  filePublicId String   @map("file_public_id") @db.VarChar(500)
+  isActive     Boolean  @default(false) @map("is_active")
+  uploadedById String?  @map("uploaded_by_id") @db.Uuid
+  createdAt    DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  uploadedBy User?          @relation("MouUploadedBy", fields: [uploadedById], references: [id])
+  signatures MouSignature[]
+
+  @@map("mou_versions")
+}
+
+model MouSignature {
+  id                String   @id @default(uuid()) @db.Uuid
+  orderId           String   @unique @map("order_id") @db.Uuid
+  mouVersionId      String   @map("mou_version_id") @db.Uuid
+  signaturePublicId String   @map("signature_public_id") @db.VarChar(500)
+  signedPdfPublicId String   @map("signed_pdf_public_id") @db.VarChar(500)
+  signedAt          DateTime @default(now()) @map("signed_at") @db.Timestamptz(6)
+
+  order      Order      @relation(fields: [orderId], references: [id])
+  mouVersion MouVersion @relation(fields: [mouVersionId], references: [id])
+
+  @@map("mou_signatures")
+}
+
+model Screening {
+  id        String   @id @default(uuid()) @db.Uuid
+  orderId   String   @unique @map("order_id") @db.Uuid
+  userId    String   @map("user_id") @db.Uuid
+  answers   Json
+  isRisky   Boolean  @default(false) @map("is_risky")
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  order Order @relation(fields: [orderId], references: [id])
+  user  User  @relation(fields: [userId], references: [id])
+
+  @@index([userId])
+  @@map("screenings")
+}
+
+// =====================================================
+// 6. HASIL PAKET
+// =====================================================
+
+model Template {
+  id           String       @id @default(uuid()) @db.Uuid
+  type         TemplateType @unique
+  title        String       @db.VarChar(100)
+  content      String?
+  filePublicId String?      @map("file_public_id") @db.VarChar(500)
+  createdAt    DateTime     @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt    DateTime     @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  orderTemplates OrderTemplate[]
+
+  @@map("templates")
+}
+
+model OrderTemplate {
+  id         String   @id @default(uuid()) @db.Uuid
+  orderId    String   @unique @map("order_id") @db.Uuid
+  templateId String   @map("template_id") @db.Uuid
+  createdAt  DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  order    Order    @relation(fields: [orderId], references: [id])
+  template Template @relation(fields: [templateId], references: [id])
+
+  @@map("order_templates")
+}
+
+model Program {
+  id           String        @id @default(uuid()) @db.Uuid
+  orderId      String        @unique @map("order_id") @db.Uuid
+  status       ProgramStatus @default(NEED_CONTACT)
+  filePublicId String?       @map("file_public_id") @db.VarChar(500)
+  adminNotes   String?       @map("admin_notes")
+  deliveredAt  DateTime?     @map("delivered_at") @db.Timestamptz(6)
+  createdAt    DateTime      @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt    DateTime      @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  order Order @relation(fields: [orderId], references: [id])
+
+  @@map("programs")
+}
+
+model Checkin {
+  id            String    @id @default(uuid()) @db.Uuid
+  orderId       String    @map("order_id") @db.Uuid
+  userId        String    @map("user_id") @db.Uuid
+  weekNumber    Int       @map("week_number")
+  weightKg      Decimal?  @map("weight_kg") @db.Decimal(5, 2)
+  photoPublicId String?   @map("photo_public_id") @db.VarChar(500)
+  trainingDays  Int?      @map("training_days")
+  note          String?
+  adminReply    String?   @map("admin_reply")
+  repliedAt     DateTime? @map("replied_at") @db.Timestamptz(6)
+  createdAt     DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt     DateTime  @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  order Order @relation(fields: [orderId], references: [id])
+  user  User  @relation(fields: [userId], references: [id])
+
+  @@unique([orderId, weekNumber])
+  @@map("checkins")
+}
+
+// =====================================================
+// 7. KUIS
+// =====================================================
+
+model Quiz {
+  id        String   @id @default(uuid()) @db.Uuid
+  type      QuizType @unique
+  title     String   @db.VarChar(100)
+  isActive  Boolean  @default(true) @map("is_active")
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt DateTime @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  questions QuizQuestion[]
+
+  @@map("quizzes")
+}
+
+model QuizQuestion {
+  id        String   @id @default(uuid()) @db.Uuid
+  quizId    String   @map("quiz_id") @db.Uuid
+  question  String
+  sortOrder Int      @default(0) @map("sort_order")
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt DateTime @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  quiz    Quiz         @relation(fields: [quizId], references: [id], onDelete: Cascade)
+  options QuizOption[]
+
+  @@index([quizId])
+  @@map("quiz_questions")
+}
+
+model QuizOption {
+  id                 String        @id @default(uuid()) @db.Uuid
+  questionId         String        @map("question_id") @db.Uuid
+  label              String        @db.VarChar(255)
+  sortOrder          Int           @default(0) @map("sort_order")
+  targetPackageId    String?       @map("target_package_id") @db.Uuid
+  targetTemplateType TemplateType? @map("target_template_type")
+
+  question      QuizQuestion @relation(fields: [questionId], references: [id], onDelete: Cascade)
+  targetPackage Package?     @relation(fields: [targetPackageId], references: [id])
+
+  @@index([questionId])
+  @@map("quiz_options")
+}
+
+// =====================================================
+// 8. KONTEN WEBSITE
+// =====================================================
+
+model Testimonial {
+  id          String    @id @default(uuid()) @db.Uuid
+  clientName  String    @map("client_name") @db.VarChar(100)
+  photoUrl    String?   @map("photo_url") @db.VarChar(500)
+  story       String
+  isCotm      Boolean   @default(false) @map("is_cotm")
+  cotmMonth   DateTime? @map("cotm_month") @db.Date
+  isPublished Boolean   @default(true) @map("is_published")
+  sortOrder   Int       @default(0) @map("sort_order")
+  createdAt   DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt   DateTime  @updatedAt @map("updated_at") @db.Timestamptz(6)
+  deletedAt   DateTime? @map("deleted_at") @db.Timestamptz(6)
+
+  @@map("testimonials")
+}
+
+model Certificate {
+  id        String    @id @default(uuid()) @db.Uuid
+  title     String    @db.VarChar(150)
+  issuer    String?   @db.VarChar(150)
+  year      Int?
+  imageUrl  String    @map("image_url") @db.VarChar(500)
+  sortOrder Int       @default(0) @map("sort_order")
+  createdAt DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt DateTime  @updatedAt @map("updated_at") @db.Timestamptz(6)
+  deletedAt DateTime? @map("deleted_at") @db.Timestamptz(6)
+
+  @@map("certificates")
+}
+
+model SiteSetting {
+  id             Int      @id @default(1)
+  marqueeText    String?  @map("marquee_text")
+  whatsappNumber String?  @map("whatsapp_number") @db.VarChar(20)
+  businessEmail  String?  @map("business_email") @db.VarChar(255)
+  instagramUrl   String?  @map("instagram_url") @db.VarChar(500)
+  updatedAt      DateTime @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  @@map("site_settings")
+}
