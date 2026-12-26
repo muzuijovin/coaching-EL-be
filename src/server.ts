@@ -7,7 +7,7 @@ import { corsOptions } from "./config/cors.config";
 import { errorMiddleware, notFoundMiddleware } from "./middleware/error.middleware";
 
 // ======================= IMPORT ROUTER ========================
-// contoh: import { authRouter } from "./features/auths/auth.route";
+import { authRouter } from "./features/auths/auth.route";
 // ===================== END IMPORT ROUTER ======================
 
 const PORT: number = Number(process.env.PORT) || 8000;
@@ -26,7 +26,7 @@ app.get(`${API_PREFIX}/health`, (_req, res) => {
 });
 
 // =========================== ROUTES ===========================
-// contoh: app.use(`${API_PREFIX}/auths`, authRouter);
+app.use(`${API_PREFIX}/auths`, authRouter);
 // ========================= END ROUTES =========================
 
 // dua middleware ini harus tetap paling bawah, setelah semua route
