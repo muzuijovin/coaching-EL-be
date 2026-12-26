@@ -8,8 +8,8 @@ export default defineConfig([
   tseslint.configs.recommended,
   {
     rules: {
-      // awalan _ = sengaja tidak dipakai
-      "@typescript-eslint/no-unused-vars": ["error", { argsIgnorePattern: "^_" }],
+      // awalan _ = sengaja tidak dipakai; ignoreRestSiblings biar { password, ...user } boleh dipakai buat membuang kolom
+      "@typescript-eslint/no-unused-vars": ["error", { argsIgnorePattern: "^_", ignoreRestSiblings: true }],
       "max-lines": ["error", 300],
     },
   },
